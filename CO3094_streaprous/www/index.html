@@ -1,0 +1,237 @@
+<!doctype html>
+<html>
+<head>
+    <title>bksysnet@hcmut welcome</title>
+    <link rel="stylesheet" href="/static/css/styles.css">
+</head>
+
+<body>
+<div>
+    <h1>bksysnet@hcmut  Domain</h1>
+    <p>This domain is for use in illustrative examples in documents.
+    </p>
+
+    <hr>
+    <p><b>Demo hybrid chat</b> (mo 2 tab: user A / user B)</p>
+    <p id="status"></p>
+
+    <h3>Buoc 1. Login</h3>
+    Username: <input id="username" type="text"><br>
+    Password: <input id="password" type="password"><br>
+    <button id="btn-login" type="button">Login</button>
+    <p><a href="/login.html">hoac dung trang login.html</a></p>
+
+    <h3>Buoc 2. Register (nop IP/port cho tracker)</h3>
+    My IP: <input id="my-ip" type="text" value="127.0.0.1"><br>
+    My port: <input id="listen-port" type="number" value="8001"><br>
+    <button id="btn-register" type="button">Register</button>
+
+    <h3>Buoc 3. Join channel</h3>
+    Channel: <input id="channel" type="text">
+    <button id="btn-join" type="button">Join</button>
+
+    <h3>Buoc 4. Peer list (tu get-list)</h3>
+    <pre id="peers">(chua co)</pre>
+    <pre id="channels">(chua co)</pre>
+
+    <h3>Buoc 5. Connect peer + Send 1-1</h3>
+    Peer name: <input id="peer-name" type="text"><br>
+    Peer IP: <input id="peer-ip" type="text"><br>
+    Peer port: <input id="peer-port" type="number"><br>
+    <button id="btn-connect" type="button">Connect</button><br>
+    Message: <input id="private-text" type="text">
+    <button id="btn-send" type="button">Send</button>
+
+    <h3>Buoc 6. Broadcast channel</h3>
+    Message: <input id="broadcast-text" type="text">
+    <button id="btn-broadcast" type="button">Broadcast</button>
+
+    <h3>Buoc 7. Messages</h3>
+    <pre id="messages" class="message-window">(trong)</pre>
+
+    <p><a href="/form.html">Form demo</a> | <a href="/chat.html">chat.html</a> | <a href="/file.html">file.html (UDP)</a></p>
+</div>
+
+<script>
+  var afterId = 0;
+
+  function setStatus(text) {
+    document.getElementById("status").textContent = text || "";
+  }
+
+  function currentChannel() {
+    return document.getElementById("channel").value.trim();
+  }
+
+  async function api(path, method, body) {
+    var opts = {
+      method: method || "GET",
+      headers: {},
+      credentials: "same-origin"
+    };
+    if (body !== undefined) {
+      opts.headers["Content-Type"] = "application/json";
+      opts.body = JSON.stringify(body);
+    }
+    var resp = await fetch(path, opts);
+    var text = await resp.text();
+    try {
+      return JSON.parse(text);
+    } catch (err) {
+      return { status: "error", message: text };
+    }
+  }
+
+  function showPeers(peers) {
+    var lines = [];
+    peers = peers || {};
+    Object.keys(peers).sort().forEach(function (name) {
+      lines.push(name + " " + peers[name].ip + ":" + peers[name].port);
+    });
+    document.getElementById("peers").textContent = lines.join("\n") || "(chua co)";
+  }
+
+  function showChannels(channels) {
+    var lines = [];
+    channels = channels || {};
+    Object.keys(channels).sort().forEach(function (name) {
+      lines.push(name + ": " + (channels[name] || []).join(", "));
+    });
+    document.getElementById("channels").textContent = lines.join("\n") || "(chua co)";
+  }
+
+  function showMessages(messages) {
+    var box = document.getElementById("messages");
+    (messages || []).forEach(function (m) {
+      if (m.id > afterId) afterId = m.id;
+      var line;
+      if (m.kind === "broadcast") {
+        line = "[CHANNEL #" + (m.channel || "?") + "] " +
+          (m.from || "?") + " (to all): " + (m.text || "");
+      } else {
+        line = "[PRIVATE] " +
+          (m.from || "?") + " -> " + (m.to || "?") + ": " + (m.text || "");
+      }
+      if (box.textContent === "(trong)") box.textContent = line;
+      else box.textContent += "\n" + line;
+    });
+  }
+
+  (function initUser() {
+    var saved = sessionStorage.getItem("username") || "";
+    document.getElementById("username").value = saved;
+    if (!saved) setStatus("Bat dau Buoc 1: Login");
+    else setStatus("User: " + saved + " -> tiep Buoc 2 Register");
+  })();
+
+  document.getElementById("btn-login").onclick = async function () {
+    var username = document.getElementById("username").value.trim();
+    var password = document.getElementById("password").value;
+    var res = await api("/login", "POST", {
+      username: username,
+      password: password
+    });
+    if (res.status === "success") {
+      sessionStorage.setItem("username", res.username || username);
+      setStatus("OK login: " + (res.username || username) + " -> Buoc 2 Register");
+    } else {
+      setStatus(res.message || "loi login");
+    }
+  };
+
+  document.getElementById("btn-register").onclick = async function () {
+    var username = document.getElementById("username").value.trim();
+    var res = await api("/submit-info", "POST", {
+      username: username,
+      port: Number(document.getElementById("listen-port").value),
+      ip: document.getElementById("my-ip").value.trim()
+    });
+    if (res.status === "success") {
+      sessionStorage.setItem("username", username);
+      setStatus("OK register -> Buoc 3 Join channel");
+      showPeers(res.peers);
+      showChannels(res.channels);
+    } else {
+      setStatus(res.message || "loi register");
+    }
+  };
+
+  document.getElementById("btn-join").onclick = async function () {
+    var channel = currentChannel();
+    if (!channel) {
+      setStatus("Can nhap channel");
+      return;
+    }
+    var res = await api("/add-list", "POST", {
+      username: document.getElementById("username").value.trim(),
+      channel: channel
+    });
+    setStatus(res.status === "success"
+      ? ("OK join " + res.channel + " -> Buoc 5 Connect/Send")
+      : (res.message || "loi join"));
+    if (res.channels) showChannels(res.channels);
+  };
+
+  document.getElementById("btn-connect").onclick = async function () {
+    var name = document.getElementById("peer-name").value.trim();
+    var list = await api("/get-list", "GET");
+    var ip = document.getElementById("peer-ip").value.trim();
+    var port = Number(document.getElementById("peer-port").value);
+    if (list.peers && list.peers[name]) {
+      ip = list.peers[name].ip;
+      port = list.peers[name].port;
+      document.getElementById("peer-ip").value = ip;
+      document.getElementById("peer-port").value = port;
+    }
+    var res = await api("/connect-peer", "POST", { name: name, ip: ip, port: port });
+    setStatus(res.status === "success"
+      ? ("OK connect " + name + " -> Send / Broadcast")
+      : (res.message || "loi connect"));
+  };
+
+  document.getElementById("btn-send").onclick = async function () {
+    var channel = currentChannel();
+    if (!channel) {
+      setStatus("Can nhap channel");
+      return;
+    }
+    var res = await api("/send-peer", "POST", {
+      to: document.getElementById("peer-name").value.trim(),
+      text: document.getElementById("private-text").value,
+      channel: channel
+    });
+    setStatus(res.status === "success" ? "OK send" : (res.message || "loi send"));
+    document.getElementById("private-text").value = "";
+  };
+
+  document.getElementById("btn-broadcast").onclick = async function () {
+    var channel = currentChannel();
+    if (!channel) {
+      setStatus("Can nhap channel");
+      return;
+    }
+    var res = await api("/broadcast-peer", "POST", {
+      channel: channel,
+      text: document.getElementById("broadcast-text").value
+    });
+    setStatus(res.status === "success" ? "OK broadcast" : (res.message || "loi broadcast"));
+    document.getElementById("broadcast-text").value = "";
+  };
+
+  async function refresh() {
+    try {
+      var list = await api("/get-list", "GET");
+      if (list.status === "success") {
+        showPeers(list.peers);
+        showChannels(list.channels);
+      }
+      var pull = await api("/send-peer", "POST", { action: "pull", after_id: afterId });
+      if (pull.status === "success") showMessages(pull.messages);
+    } catch (err) {}
+  }
+
+  setInterval(refresh, 1000);
+  refresh();
+</script>
+</body>
+</html>

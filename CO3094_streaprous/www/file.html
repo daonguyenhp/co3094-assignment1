@@ -1,0 +1,193 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>File UDP</title>
+  <link rel="stylesheet" href="/static/css/styles.css">
+</head>
+<body>
+  <h1>File transfer (UDP)</h1>
+  <p>Demo: RELIABILITY (ACK/retransmit) + FLOW (rwnd) + CONGESTION (cwnd)</p>
+  <p id="status"></p>
+
+  <h3>1. Login (Basic auth + session)</h3>
+  User: <input id="user" type="text" value="alice"><br>
+  Pass: <input id="pass" type="password" value="demo"><br>
+  <button id="btn-login" type="button">Login</button>
+
+  <h3>2. Peers</h3>
+  <button id="btn-refresh" type="button">Refresh peers</button>
+  <pre id="peers">(chua login)</pre>
+  To peer: <input id="to" type="text" value="bob">
+
+  <h3>3. Send file</h3>
+  <input id="file" type="file">
+  <button id="btn-send" type="button">Upload + Send</button>
+
+  <h3>4. Progress (poll)</h3>
+  <pre id="progress">(trong)</pre>
+
+  <p><a href="/chat.html">chat.html</a> | <a href="/">index</a></p>
+
+  <script>
+    var token = "";
+    var basic = "";
+
+    function setStatus(t) {
+      document.getElementById("status").textContent = t || "";
+    }
+
+    function b64(bytes) {
+      var bin = "";
+      var u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      for (var i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
+      return btoa(bin);
+    }
+
+    async function sha256Hex(buf) {
+      var hash = await crypto.subtle.digest("SHA-256", buf);
+      var u8 = new Uint8Array(hash);
+      var out = "";
+      for (var i = 0; i < u8.length; i++) {
+        var h = u8[i].toString(16);
+        out += h.length === 1 ? "0" + h : h;
+      }
+      return out;
+    }
+
+    async function api(path, method, body, needBasic) {
+      var headers = {};
+      if (token) headers["X-Session-Token"] = token;
+      if (needBasic && basic) headers["Authorization"] = "Basic " + basic;
+      var opts = { method: method || "GET", headers: headers };
+      if (body !== undefined) {
+        headers["Content-Type"] = "application/json";
+        opts.body = JSON.stringify(body);
+      }
+      var resp = await fetch(path, opts);
+      var text = await resp.text();
+      try {
+        return { http: resp.status, data: JSON.parse(text) };
+      } catch (e) {
+        return { http: resp.status, data: { type: "ERROR", reason: text } };
+      }
+    }
+
+    function showPeers(list) {
+      var lines = [];
+      (list || []).forEach(function (p) {
+        var id = p.peer_id || p.id || "?";
+        lines.push(id + " " + (p.host || p.ip || "") + ":" + (p.port || ""));
+      });
+      document.getElementById("peers").textContent = lines.join("\n") || "(khong co)";
+    }
+
+    function showProgress(transfers) {
+      var lines = [];
+      (transfers || []).forEach(function (t) {
+        lines.push(
+          t.name +
+            " [" + t.state + "] " +
+            "peer=" + t.peer +
+            " progress=" + (t.progress != null ? t.progress.toFixed(1) : "?") + "%" +
+            " retrans=" + t.retransmissions +
+            " rwnd=" + t.rwnd_bytes +
+            " cwnd=" + t.cwnd_bytes +
+            " algo=" + t.algorithm +
+            " inflight=" + t.in_flight_bytes
+        );
+      });
+      document.getElementById("progress").textContent = lines.join("\n") || "(trong)";
+    }
+
+    document.getElementById("btn-login").onclick = async function () {
+      var u = document.getElementById("user").value.trim();
+      var p = document.getElementById("pass").value;
+      basic = btoa(u + ":" + p);
+      var res = await api("/api/login", "POST", { peer_id: u }, true);
+      if (res.data && res.data.session_token) {
+        token = res.data.session_token;
+        setStatus("OK login peer=" + (res.data.peer_id || u));
+        await refresh();
+      } else {
+        setStatus("loi login: " + (res.data.reason || res.http));
+      }
+    };
+
+    async function refresh() {
+      var peers = await api("/api/peers/refresh", "POST", {});
+      if (peers.data && peers.data.peers) showPeers(peers.data.peers);
+      var prog = await api("/api/file/progress", "GET");
+      if (prog.data && prog.data.transfers) showProgress(prog.data.transfers);
+      var st = await api("/api/state", "GET");
+      if (st.data && st.data.peers) showPeers(st.data.peers);
+      if (st.data && st.data.file_progress) showProgress(st.data.file_progress);
+    }
+
+    document.getElementById("btn-refresh").onclick = function () {
+      refresh().then(function () { setStatus("refreshed"); });
+    };
+
+    document.getElementById("btn-send").onclick = async function () {
+      var input = document.getElementById("file");
+      var to = document.getElementById("to").value.trim();
+      if (!input.files || !input.files[0]) {
+        setStatus("chon file");
+        return;
+      }
+      if (!token) {
+        setStatus("can login");
+        return;
+      }
+      var file = input.files[0];
+      var buf = await file.arrayBuffer();
+      var digest = await sha256Hex(buf);
+      var start = await api("/api/uploads/start", "POST", {
+        name: file.name,
+        size: file.size,
+        sha256: digest
+      });
+      if (!start.data || !start.data.upload_id) {
+        setStatus("upload start fail: " + (start.data.reason || start.http));
+        return;
+      }
+      var uploadId = start.data.upload_id;
+      var chunkBytes = start.data.chunk_bytes || 24576;
+      var total = start.data.total_chunks || 1;
+      var u8 = new Uint8Array(buf);
+      for (var seq = 0; seq < total; seq++) {
+        var from = seq * chunkBytes;
+        var slice = u8.subarray(from, Math.min(from + chunkBytes, u8.length));
+        var chunk = await api("/api/uploads/chunk", "POST", {
+          upload_id: uploadId,
+          seq: seq,
+          data: b64(slice)
+        });
+        if (chunk.data && chunk.data.type === "ERROR") {
+          setStatus("chunk fail: " + chunk.data.reason);
+          return;
+        }
+      }
+      var done = await api("/api/uploads/complete", "POST", { upload_id: uploadId });
+      if (done.data && done.data.type === "ERROR") {
+        setStatus("complete fail: " + done.data.reason);
+        return;
+      }
+      var send = await api("/api/file/send", "POST", {
+        upload_id: uploadId,
+        to: to
+      });
+      if (send.data && send.data.type === "FILE_QUEUED") {
+        setStatus("queued file_id=" + send.data.file_id + " -> " + to);
+      } else {
+        setStatus("send fail: " + (send.data.reason || send.http));
+      }
+      await refresh();
+    };
+
+    setInterval(function () {
+      if (token) refresh();
+    }, 1000);
+  </script>
+</body>
+</html>

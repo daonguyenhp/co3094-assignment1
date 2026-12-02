@@ -1,0 +1,30 @@
+<html><body>
+<h1>Login</h1>
+<form id="login-form" method="POST" action="/login">
+  Username: <input id="username" name="username" type="text"><br>
+  Password: <input id="password" name="password" type="password"><br>
+  <input type="submit" value="Login">
+</form>
+<p id="login-status"></p>
+<p><a href="/chat.html">Open chat</a> | <a href="/index.html">Home</a></p>
+<script>
+  document.getElementById("login-form").onsubmit = async function (ev) {
+    ev.preventDefault();
+    var username = document.getElementById("username").value.trim();
+    var password = document.getElementById("password").value;
+    var res = await fetch("/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ username: username, password: password }),
+    });
+    var data = await res.json();
+    document.getElementById("login-status").textContent =
+      data.status === "success" ? "OK" : (data.message || "error");
+    if (data.status === "success") {
+      sessionStorage.setItem("username", data.username || username);
+      window.location.href = "/chat.html";
+    }
+  };
+</script>
+</body></html>
